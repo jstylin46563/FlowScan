@@ -14,7 +14,7 @@ SYMFILE, OUT = "symbols.txt", "data.json"
 DEMO = "--demo" in sys.argv
 HIST = "history.demo.json" if DEMO else "history.json"
 RISK_FREE, MAX_DTE, HIST_DAYS = 0.04, 45, 90
-MAX_EXP = int(os.environ.get("FLOWSCAN_MAX_EXP", "6"))
+MAX_EXP = int(os.environ.get("FLOWSCAN_MAX_EXP", "3"))
 DEFAULTS = ([(s, "etf") for s in "SPY QQQ DIA IWM GLD SLV USO SOXL SOXS".split()] +
             [(s, "sec") for s in "XLK XLF XLE XLV XLY XLP XLI XLU".split()] +
             [(s, "stk") for s in ("AAPL MSFT NVDA AMZN GOOGL META TSLA AMD AVGO NFLX CRM ORCL COST JPM "
