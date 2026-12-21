@@ -14,7 +14,7 @@ SYMFILE, OUT = "symbols.txt", "data.json"
 DEMO = "--demo" in sys.argv
 HIST = "history.demo.json" if DEMO else "history.json"
 RISK_FREE, MAX_DTE, HIST_DAYS = 0.04, 45, 90
-MAX_EXP = int(os.environ.get("FLOWSCAN_MAX_EXP", "3"))
+MAX_EXP = int(os.environ.get("FLOWSCAN_MAX_EXP", "6"))
 DEFAULTS = ([(s, "etf") for s in "SPY QQQ DIA IWM GLD SLV USO SOXL SOXS".split()] +
             [(s, "sec") for s in "XLK XLF XLE XLV XLY XLP XLI XLU".split()] +
             [(s, "stk") for s in ("AAPL MSFT NVDA AMZN GOOGL META TSLA AMD AVGO NFLX CRM ORCL COST JPM "
@@ -35,6 +35,17 @@ def read_symbols():
     except FileNotFoundError:
         pass
     return out or DEFAULTS
+
+
+def clean(o):
+    """Replace NaN/inf with None so the output is always valid JSON."""
+    if isinstance(o, float):
+        return None if math.isnan(o) or math.isinf(o) else o
+    if isinstance(o, dict):
+        return {k: clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    return o
 
 
 def num(x):
@@ -256,10 +267,10 @@ def fetch_all(syms):
     for sym, grp in syms:
         try:
             t = yf.Ticker(sym)
-            h = t.history(period="1y")
+            h = t.history(period="1y").dropna(subset=["Close", "High", "Low"])
             if len(h) < 30:
                 raise ValueError("short price history")
-            px = {"c": h["Close"].tolist(), "h": h["High"].tolist(), "l": h["Low"].tolist(), "v": h["Volume"].tolist()}
+            px = {"c": h["Close"].tolist(), "h": h["High"].tolist(), "l": h["Low"].tolist(), "v": h["Volume"].fillna(0).tolist()}
             asof = h.index[-1].date().isoformat(); ad = dt.date.fromisoformat(asof)
             ex = [e for e in t.options if 1 <= (dt.date.fromisoformat(e) - ad).days <= MAX_DTE][:MAX_EXP]
             if not ex:
@@ -305,10 +316,10 @@ def main():
     hist[asof] = snapshot(items)
     for old in sorted(hist)[:-HIST_DAYS]:
         del hist[old]
-    json.dump(hist, open(HIST, "w"), separators=(",", ":"))
+    json.dump(clean(hist), open(HIST, "w"), separators=(",", ":"), allow_nan=False)
     payload = {"generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "asof": asof, "demo": DEMO,
                "hist_days": len(hist), "symbols": items}
-    json.dump(payload, open(OUT, "w"), separators=(",", ":"))
+    json.dump(clean(payload), open(OUT, "w"), separators=(",", ":"), allow_nan=False)
     print(f"wrote {OUT}: {len(items)} of {len(syms)} symbols, {len(hist)} history days")
 
 
