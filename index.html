@@ -73,7 +73,7 @@ table.em{min-width:0;margin:6px 0 4px}table.em th{position:static;cursor:default
 (function(){
 var seed=7;function rnd(){seed=(seed*16807)%2147483647;return (seed-1)/2147483646}
 function rr(a,b){return a+(b-a)*rnd()}
-var etfs="SPY QQQ DIA IWM GLD SLV USO".split(" "),secs="XLK XLF XLE XLV XLY XLP XLI XLU".split(" "),base={SPY:600,QQQ:530,DIA:440,IWM:230,GLD:250,SLV:30,USO:75,XLK:240,XLF:52,XLE:90,XLV:150,XLY:220,XLP:80,XLI:145,XLU:80};
+var etfs="SPY QQQ DIA IWM GLD SLV USO SOXL SOXS".split(" "),secs="XLK XLF XLE XLV XLY XLP XLI XLU".split(" "),base={SPY:600,QQQ:530,DIA:440,IWM:230,GLD:250,SLV:30,USO:75,SOXL:50,SOXS:20,XLK:240,XLF:52,XLE:90,XLV:150,XLY:220,XLP:80,XLI:145,XLU:80};
 function grp(s){return etfs.indexOf(s)>-1?"etf":secs.indexOf(s)>-1?"sec":"stk"}
 var syms=etfs.concat(secs,"AAPL MSFT NVDA AMZN GOOGL META TSLA AMD AVGO NFLX CRM ORCL COST JPM BAC XOM CVX LLY UNH V MA DIS UBER PLTR COIN SHOP SNOW INTC BA".split(" "));
 var data=[],wl={},sel="SPY",sortK="score",dir=-1;
