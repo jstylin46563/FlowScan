@@ -112,7 +112,7 @@ function summary(){var n=data.length;if(!n){$("sum").innerHTML="";return}
 function chart(d){var px=(d.px||[]).slice(-rng);if(px.length<2)return "";var W=300,H=110,mn=Math.min.apply(null,px),mx=Math.max.apply(null,px),pad=(mx-mn)*.08||1;mn-=pad;mx+=pad;
   function y(v){return H-(v-mn)/(mx-mn)*H}
   var pts=px.map(function(v,i){return (i/(px.length-1)*W).toFixed(1)+","+y(v).toFixed(1)}).join(" "),bands="";
-  ["day","wk","q90"].forEach(function(h){["sup","dem"].forEach(function(t){var z=d.zones&&d.zones[h]&&d.zones[h][t];if(z&&z[1]>=mn&&z[0]<=mx){var a=y(Math.min(z[1],mx)),b=y(Math.max(z[0],mn));bands+="<rect x='0' y='"+a.toFixed(1)+"' width='"+W+"' height='"+Math.max(b-a,1).toFixed(1)+"' fill='"+(t==="sup"?"var(--dn)":"var(--up)")+"' opacity='.13'/>"}})});
+  ["day","wk","q90"].forEach(function(h){["sup","dem"].forEach(function(t){var z=d.zones&&d.zones[h]&&d.zones[h][t];if(z&&z[0]!=null&&z[1]!=null&&z[1]>=mn&&z[0]<=mx){var a=y(Math.min(z[1],mx)),b=y(Math.max(z[0],mn));bands+="<rect x='0' y='"+a.toFixed(1)+"' width='"+W+"' height='"+Math.max(b-a,1).toFixed(1)+"' fill='"+(t==="sup"?"var(--dn)":"var(--up)")+"' opacity='.13'/>"}})});
   return "<svg viewBox='0 0 "+W+" "+H+"' role='img' aria-label='Price chart for "+d.s+"'>"+bands+"<polyline fill='none' stroke='var(--ac)' stroke-width='1.5' points='"+pts+"'/></svg>"}
 function heatSvg(d){if(!d.heat||!d.heat.length)return "";var n=d.exps.length,lw=36,cw=(300-lw)/n,rh=11,H=rh*d.strikes.length+16,mx=0;
   d.heat.forEach(function(r){r.forEach(function(v){mx=Math.max(mx,Math.abs(v))})});mx=mx||1;
@@ -123,7 +123,7 @@ function heatSvg(d){if(!d.heat||!d.heat.length)return "";var n=d.exps.length,lw=
   return "<svg viewBox='0 0 300 "+H+"' role='img' aria-label='GEX by strike and expiry for "+d.s+"'>"+out+"</svg>"}
 function ivFor(d,t){var b=null;(d.ivs||[]).forEach(function(e){if(!b||Math.abs(e.dte-t)<Math.abs(b.dte-t))b=e});return b}
 function tile(l,v){return "<div><small>"+l+"</small><b>"+v+"</b></div>"}
-function rngStr(z){return z?z[0].toFixed(2)+" \u2013 "+z[1].toFixed(2):"\u2014"}
+function rngStr(z){return z&&z[0]!=null&&z[1]!=null?z[0].toFixed(2)+" \u2013 "+z[1].toFixed(2):"\u2014"}
 function detail(){var d=data.filter(function(x){return x.s===sel})[0];if(!d){$("detail").innerHTML="";return}
   var mx=Math.max.apply(null,d.strikes.map(function(s){return Math.abs(s.g)}))||1,W=300,H=190,bw=W/d.strikes.length,mid=H/2;
   var bars=d.strikes.map(function(s,i){var h=Math.abs(s.g)/mx*(mid-22),y=s.g>=0?mid-h:mid;
@@ -161,16 +161,22 @@ function csv(){var h=["symbol","group","price","chg_pct","score","flow_musd","ne
   var r=list().map(function(d){return [d.s,grp(d.s),d.p,d.chg,d.score,d.flow,d.gex,d.iv,d.aiv,d.flip,d.fd,d.pw,d.cw,d.ags,d.mp,d.tilt,d.pcoi,d.pcv,d.skew,d.rvol,d.surge,d.earn].map(function(v){return v==null?"":v}).join(",")});
   return [h.join(",")].concat(r).join("\n")}
 function exportCsv(){var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv()],{type:"text/csv"}));a.download="flowscan.csv";a.click()}
-async function loadData(){$("golive").disabled=true;status("Loading data.json\u2026");
-  try{var r=await fetch("data.json?"+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error("HTTP "+r.status);
-    var j=await r.json();data=j.symbols;hist=j.hist_days||0;gm={};data.forEach(function(d){gm[d.s]=d.g});
+async function loadData(){$("golive").disabled=true;status("Loading data.json\u2026");var j;
+  try{var r=await fetch("data.json?"+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error("HTTP "+r.status);var tx=await r.text();j=JSON.parse(tx.replace(/-?\bInfinity\b/g,"null").replace(/\bNaN\b/g,"null"))}
+  catch(e){status("Could not load data.json ("+e.message+"). Check that the file is in the repository root, and open this page through a web server (not by double-clicking the file).","dn");$("golive").disabled=false;return}
+  if(!j.symbols||!j.symbols.length||!j.symbols[0].exps){status("data.json is in an older format. In GitHub open Actions, Update FlowScan data, Run workflow, wait for the green check, then reload this page.","dn");$("mode").textContent="Old data file";$("golive").disabled=false;return}
+  try{var sk=[],req=["p","chg","flow","gex","score","iv","cw","pw","ags","mp","rvol","aiv","trend"];
+    j.symbols=j.symbols.filter(function(d){var ok=req.every(function(k){return typeof d[k]==="number"});if(!ok)sk.push(d.s);return ok});
+    j.symbols.forEach(function(d){d.px=(d.px||[]).filter(function(v){return v!=null});d.ivs=(d.ivs||[]).filter(function(e){return e.iv!=null&&e.dte!=null});
+      d.strikes.forEach(function(s){if(s.g==null)s.g=0});d.heat=(d.heat||[]).map(function(r){return r.map(function(v){return v==null?0:v})})});
+    data=j.symbols;hist=j.hist_days||0;gm={};data.forEach(function(d){gm[d.s]=d.g});
     etfs=data.filter(function(d){return d.g==="etf"}).map(function(d){return d.s});secs=data.filter(function(d){return d.g==="sec"}).map(function(d){return d.s});
     if(!data.some(function(d){return d.s===sel}))sel=data[0]&&data[0].s;
     $("mode").textContent=(j.demo?"DEMO file \u00b7 ":"")+"Data as of "+j.asof+" (prior-session close)";
     var age=Math.floor((Date.now()-new Date(j.asof+"T00:00:00Z"))/864e5);$("stale").hidden=!(age>4);
     if(age>4)$("stale").textContent="This data is "+age+" days old (as of "+j.asof+"). Check the Actions tab in your repository for a failed run.";
-    status("Built "+j.generated+" \u00b7 "+data.length+" symbols",j.demo?"dn":"mut");render()}
-  catch(e){status("Could not load data.json. Run fetch_data.py first, and open this page through a web server (not by double-clicking the file).","dn")}
+    status("Built "+j.generated+" \u00b7 "+data.length+" symbols"+(sk.length?" \u00b7 skipped "+sk.length+" with incomplete data: "+sk.join(", "):""),j.demo||sk.length?"dn":"mut");render()}
+  catch(e){status("data.json loaded but the page could not draw it: "+e.message,"dn")}
   $("golive").disabled=false}
 ["q","min","grp","bias","hm","ts"].forEach(function(i){$(i).oninput=render});
 $("wl").onclick=function(){this.classList.toggle("on");render()};
