@@ -1,24 +1,40 @@
 #!/usr/bin/env python3
-"""FlowScan data builder: pulls end-of-day prices and options chains, computes
-GEX, levels, a flow proxy and IV z-score, and writes data.json for index.html.
+"""FlowScan data builder (v2). Pulls end-of-day prices and options chains for the
+next ~6 expirations, then computes GEX by strike and expiry, gamma flip, call/put walls,
+max pain, skew, term-structure IV, price zones, unusual-flow labels and day-over-day
+changes. Writes data.json (for index.html) and history.json (daily snapshots).
 
-  python fetch_data.py          # real data (needs: pip install yfinance)
-  python fetch_data.py --demo   # synthetic data, to test your setup offline
+  python fetch_data.py          # real data (pip install yfinance)
+  python fetch_data.py --demo   # synthetic data for testing; never touches history.json
+Symbols come from symbols.txt. Set FLOWSCAN_MAX_EXP to fetch fewer expirations.
 """
-import datetime as dt
-import json
-import math
-import random
-import sys
-import time
+import datetime as dt, json, math, os, random, sys, time
 
-ETFS = "SPY QQQ DIA IWM GLD SLV USO SOXL SOXS".split()
-SECS = "XLK XLF XLE XLV XLY XLP XLI XLU".split()
-STOCKS = ("AAPL MSFT NVDA AMZN GOOGL META TSLA AMD AVGO NFLX CRM ORCL COST JPM BAC XOM "
-          "CVX LLY UNH V MA DIS UBER PLTR COIN SHOP SNOW INTC BA").split()
-SYMBOLS = ETFS + SECS + STOCKS
-RISK_FREE = 0.04  # used by the Black-Scholes gamma calculation
-OUT = "data.json"
+SYMFILE, OUT = "symbols.txt", "data.json"
+DEMO = "--demo" in sys.argv
+HIST = "history.demo.json" if DEMO else "history.json"
+RISK_FREE, MAX_DTE, HIST_DAYS = 0.04, 45, 90
+MAX_EXP = int(os.environ.get("FLOWSCAN_MAX_EXP", "6"))
+DEFAULTS = ([(s, "etf") for s in "SPY QQQ DIA IWM GLD SLV USO SOXL SOXS".split()] +
+            [(s, "sec") for s in "XLK XLF XLE XLV XLY XLP XLI XLU".split()] +
+            [(s, "stk") for s in ("AAPL MSFT NVDA AMZN GOOGL META TSLA AMD AVGO NFLX CRM ORCL COST JPM "
+                                  "BAC XOM CVX LLY UNH V MA DIS UBER PLTR COIN SHOP SNOW INTC BA").split()])
+
+
+def read_symbols():
+    groups, cur, out = {"ETF": "etf", "SECTOR": "sec", "STOCK": "stk"}, "stk", []
+    try:
+        for line in open(SYMFILE):
+            line = line.split("#")[0].strip()
+            if line.startswith("["):
+                cur = groups.get(line.strip("[]").upper(), "stk")
+            else:
+                for s in line.replace(",", " ").split():
+                    if s.upper() not in [x for x, _ in out]:
+                        out.append((s.upper(), cur))
+    except FileNotFoundError:
+        pass
+    return out or DEFAULTS
 
 
 def num(x):
@@ -29,151 +45,271 @@ def num(x):
         return 0.0
 
 
-def third_friday(y, m):
-    d = dt.date(y, m, 1)
-    return d + dt.timedelta(days=(4 - d.weekday()) % 7 + 14)
-
-
-def pick_expiry(exps, asof):
-    """First monthly expiry (third Friday, or the Thursday before a holiday) after asof."""
-    ds = sorted(dt.date.fromisoformat(e) for e in exps)
-    for e in ds:
-        tf = third_friday(e.year, e.month)
-        if e > asof and e in (tf, tf - dt.timedelta(days=1)):
-            return e.isoformat()
-    for e in ds:
-        if e >= asof + dt.timedelta(days=14):
-            return e.isoformat()
-    return None
-
-
-def bs_gamma(S, K, T, iv, r):
+def bs_gamma(S, K, T, iv, r=RISK_FREE):
     if S <= 0 or K <= 0 or T <= 0 or iv <= 0:
         return 0.0
     d1 = (math.log(S / K) + (r + 0.5 * iv * iv) * T) / (iv * math.sqrt(T))
     return math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi) / (S * iv * math.sqrt(T))
 
 
-def compute_symbol(sym, S, prev, asof, expiry, rows):
-    """rows: dicts with type, strike, oi, vol, iv, mark. GEX is in $M per 1% move."""
-    T = max((dt.date.fromisoformat(expiry) - dt.date.fromisoformat(asof)).days, 1) / 365.0
-    by, net, flow = {}, 0.0, 0.0
-    for o in rows:
-        k, call = o["strike"], o["type"] == "call"
-        iv = o["iv"] if o["iv"] >= 0.02 else 0.0  # ignore junk IVs on dead strikes
-        g = bs_gamma(S, k, T, iv, RISK_FREE) * o["oi"] * 100 * S * S * 0.01 / 1e6 if iv else 0.0
-        v = o["vol"] * o["mark"] * 100 / 1e6
-        b = by.setdefault(k, {"g": 0.0, "c": 0.0, "p": 0.0, "civ": 0.0, "piv": 0.0})
-        b["g"] += g if call else -g
-        if call:
-            b["c"] += g
-            b["civ"] = iv
-        else:
-            b["p"] += g
-            b["piv"] = iv
-        net += g if call else -g
-        flow += v if call else -v
+def net_gex_at(cons, sp):
+    """Net dealer GEX ($M per 1%) if spot were sp. cons: (strike, +1 call/-1 put, T, iv, oi)."""
+    return sum(sg * bs_gamma(sp, k, T, iv) * oi * 100 * sp * sp * 0.01 / 1e6 for k, sg, T, iv, oi in cons)
+
+
+def find_flip(cons, S):
+    """Spot level (within +/-10%) where net GEX crosses zero, nearest to S; None if none."""
+    if not cons:
+        return None
+    grid = [S * (0.90 + 0.005 * i) for i in range(41)]
+    vals = [net_gex_at(cons, x) for x in grid]
+    best = None
+    for i in range(40):
+        a, b = vals[i], vals[i + 1]
+        if a == 0 or a * b < 0:
+            x = grid[i] if a == 0 else grid[i] + (grid[i + 1] - grid[i]) * abs(a) / (abs(a) + abs(b))
+            if best is None or abs(x - S) < abs(best - S):
+                best = x
+    return best
+
+
+def weekly(hi, lo, cl):
+    H, L, C, i = [], [], [], len(cl)
+    while i > 0:
+        j = max(0, i - 5)
+        H.append(max(hi[j:i])); L.append(min(lo[j:i])); C.append(cl[i - 1]); i = j
+    return H[::-1], L[::-1], C[::-1]
+
+
+def zones(hi, lo, cl, k, look, atrn=14):
+    """Nearest swing-high supply and swing-low demand zones, each about half an ATR deep."""
+    n = len(cl)
+    if n < 2 * k + 3:
+        return {"sup": None, "dem": None}
+    tr = [max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1])) for i in range(max(1, n - atrn), n)]
+    atr, price = sum(tr) / len(tr), cl[-1]
+    rng = range(max(k, n - look), n - k)
+    ph = [hi[i] for i in rng if hi[i] == max(hi[i - k:i + k + 1]) and hi[i] > price]
+    pl = [lo[i] for i in rng if lo[i] == min(lo[i - k:i + k + 1]) and lo[i] < price]
+    return {"sup": [round(min(ph) - 0.5 * atr, 2), round(min(ph), 2)] if ph else None,
+            "dem": [round(max(pl), 2), round(max(pl) + 0.5 * atr, 2)] if pl else None}
+
+
+def compute_symbol(sym, grp, asof, px, chains, earn=None):
+    """px: dict c,h,l,v daily lists. chains: [(expiry_iso, rows)]; rows: type,strike,oi,vol,iv,mark."""
+    cl, hi, lo, vol = px["c"], px["h"], px["l"], px["v"]
+    S, prev, ad = cl[-1], cl[-2], dt.date.fromisoformat(asof)
+    by, cons, heat, ivs = {}, [], {}, []
+    flow = tv = coi = poi = cvol = pvol = 0.0
+    for ex, rows in chains:
+        dte = (dt.date.fromisoformat(ex) - ad).days
+        T, hk = max(dte, 1) / 365.0, {}
+        for o in rows:
+            k, call = o["strike"], o["type"] == "call"
+            iv = o["iv"] if o["iv"] >= 0.02 else 0.0
+            g = bs_gamma(S, k, T, iv) * o["oi"] * 100 * S * S * 0.01 / 1e6 if iv else 0.0
+            usd, sg = o["vol"] * o["mark"] * 100 / 1e6, (1 if call else -1)
+            b = by.setdefault(k, {"g": 0.0, "c": 0.0, "p": 0.0, "co": 0.0, "po": 0.0})
+            b["g"] += sg * g; hk[k] = hk.get(k, 0.0) + sg * g
+            if call:
+                b["c"] += g; b["co"] += o["oi"]; coi += o["oi"]; cvol += o["vol"]
+            else:
+                b["p"] += g; b["po"] += o["oi"]; poi += o["oi"]; pvol += o["vol"]
+            flow += sg * usd; tv += usd
+            if iv and o["oi"] > 0:
+                cons.append((k, sg, T, iv, o["oi"]))
+        heat[ex] = hk
+        if rows:
+            k0 = min((o["strike"] for o in rows), key=lambda k: abs(k - S))
+            v = [o["iv"] for o in rows if o["strike"] == k0 and o["iv"] >= 0.02]
+            if v:
+                ivs.append({"exp": ex, "dte": dte, "iv": round(sum(v) / len(v), 4)})
     ks = sorted(by)
-    if not ks:
+    if not ks or not ivs:
         return None
     i0 = min(range(len(ks)), key=lambda i: abs(ks[i] - S))
-    lo = max(0, min(i0 - 6, len(ks) - 13))
+    lo13 = max(0, min(i0 - 6, len(ks) - 13)); sel = ks[lo13:lo13 + 13]
     up, dn = [k for k in ks if k > S], [k for k in ks if k < S]
-    ivs = [x for x in (by[ks[i0]]["civ"], by[ks[i0]]["piv"]) if x > 0]
-    chg = (S / prev - 1) * 100 if prev else 0.0
+    cw = max(up, key=lambda k: by[k]["c"]) if up else S
+    pw = max(dn, key=lambda k: by[k]["p"]) if dn else S
+    tc, tp = sum(b["c"] for b in by.values()), sum(b["p"] for b in by.values())
+    mp = min(ks, key=lambda K: sum(max(0, K - k) * by[k]["co"] + max(0, k - K) * by[k]["po"] for k in ks))
+    m30 = min(ivs, key=lambda e: abs(e["dte"] - 30))
+    exp30 = m30["exp"]; rows30 = dict(chains)[exp30]
+    def near(typ, target):
+        c = [o for o in rows30 if o["type"] == typ and o["iv"] >= 0.02]
+        return min(c, key=lambda o: abs(o["strike"] - target))["iv"] if c else None
+    pi_, ci_ = near("put", 0.95 * S), near("call", 1.05 * S)
+    flip = find_flip(cons, S)
+    chg = (S / prev - 1) * 100
+    vv = vol[-21:-1]
+    rvol = vol[-1] / (sum(vv) / len(vv)) if len(vv) >= 10 and sum(vv) > 0 else 1.0
+    exps = [e for e, _ in chains]
+    wh, wl_, wc = weekly(hi, lo, cl)
     return {
-        "s": sym, "p": round(S, 2), "chg": round(chg, 3),
-        "trend": round(max(-1.0, min(1.0, chg / 2)), 3),
-        "flow": round(flow, 3), "gex": round(net, 2),
-        "res": max(up, key=lambda k: by[k]["c"]) if up else S,
-        "sup": max(dn, key=lambda k: by[k]["p"]) if dn else S,
-        "aiv": round(sum(ivs) / len(ivs), 4) if ivs else 0.0,
-        "strikes": [{"k": k, "g": round(by[k]["g"], 3)} for k in ks[lo:lo + 13]],
-        "exp": expiry,
+        "s": sym, "g": grp, "p": round(S, 2), "chg": round(chg, 3), "trend": round(max(-1.0, min(1.0, chg / 2)), 3),
+        "flow": round(flow, 3), "tv": round(tv, 3), "gex": round(sum(b["g"] for b in by.values()), 2),
+        "flip": round(flip, 2) if flip else None, "fd": round((flip / S - 1) * 100, 2) if flip else None,
+        "cw": cw, "pw": pw, "ags": max(ks, key=lambda k: by[k]["c"] + by[k]["p"]),
+        "tilt": round(tc / tp, 2) if tp > 0 else None, "mp": mp,
+        "pcoi": round(poi / coi, 2) if coi > 0 else None, "pcv": round(pvol / cvol, 2) if cvol > 0 else None,
+        "skew": round((pi_ - ci_) * 100, 2) if pi_ and ci_ else None,
+        "aiv": m30["iv"], "ivs": ivs, "exps": exps, "dtes": [(dt.date.fromisoformat(e) - ad).days for e in exps],
+        "strikes": [{"k": k, "g": round(by[k]["g"], 3)} for k in sel],
+        "heat": [[round(heat[e].get(k, 0.0), 2) for e in exps] for k in sel],
+        "zones": {"day": zones(hi, lo, cl, 2, 30), "wk": zones(wh, wl_, wc, 2, 52), "q90": zones(hi, lo, cl, 3, 90)},
+        "px": [round(c, 2) for c in cl[-252:]], "rvol": round(rvol, 2), "earn": earn,
     }
 
 
-def finalize(items):
-    """Adds IV z-score (vs the other symbols) and the momentum score."""
-    L = [d for d in items if d["aiv"] > 0]
-    n = len(L) or 1
+def zscore(cur, vals):
+    if len(vals) < 10:
+        return None
+    m = sum(vals) / len(vals); sd = math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals))
+    return (cur - m) / sd if sd > 0 else None
+
+
+def finalize(items, hist, asof):
+    dates = sorted(d for d in hist if d < asof)
+    prev = hist[dates[-1]] if dates else {}
+    L = [d for d in items if d["aiv"] > 0]; n = len(L) or 1
     m = sum(d["aiv"] for d in L) / n
     sd = math.sqrt(sum((d["aiv"] - m) ** 2 for d in L) / n) or 1.0
     mf = max([abs(d["flow"]) for d in items] + [1e-9])
+    sgn = lambda a, b: None if a is None or b is None else (a > b) - (a < b)
     for d in items:
-        d["iv"] = round((d["aiv"] - m) / sd, 3) if d["aiv"] > 0 else 0.0
-        sc = 50 + d["trend"] * 18 + d["flow"] / mf * 15 + d["chg"] * 3 + (4 if d["gex"] > 0 else -4) - abs(d["iv"]) * 2
-        d["score"] = int(max(1, min(99, round(sc))))
+        past = [hist[x][d["s"]] for x in dates if d["s"] in hist[x]]
+        zi = zscore(d["aiv"], [p["aiv"] for p in past if p.get("aiv")])
+        if zi is not None:
+            d["iv"], d["ivsrc"] = round(zi, 2), "own %dd" % len(past)
+        else:
+            d["iv"], d["ivsrc"] = round((d["aiv"] - m) / sd, 2), "list"
+        tvz = zscore(d["tv"], [p["tv"] for p in past if p.get("tv") is not None])
+        d["tvz"] = round(tvz, 2) if tvz is not None else None
+        d["skewz"] = None
+        if d["skew"] is not None:
+            z = zscore(d["skew"], [p["skew"] for p in past if p.get("skew") is not None])
+            d["skewz"] = round(z, 2) if z is not None else None
+        bias = d["flow"] / d["tv"] if d["tv"] > 0 else 0.0
+        unusual = tvz >= 1.5 if tvz is not None else d["rvol"] >= 1.5
+        d["surge"] = "CALL SURGE" if unusual and bias >= 0.15 else "PUT SURGE" if unusual and bias <= -0.15 else ""
+        p = prev.get(d["s"], {})
+        d["cwd"], d["pwd"], d["fdd"] = sgn(d["cw"], p.get("cw")), sgn(d["pw"], p.get("pw")), sgn(d["flip"], p.get("flip"))
+        d["gexd"] = round(d["gex"] - p["gex"], 2) if "gex" in p else None
+        c = {"trend": d["trend"] * 18, "flow": d["flow"] / mf * 15, "move": d["chg"] * 3,
+             "gamma": 4 if d["gex"] > 0 else -4, "iv": -abs(d["iv"]) * 2}
+        d["comp"] = {k: round(v, 1) for k, v in c.items()}
+        d["score"] = int(max(1, min(99, round(50 + sum(c.values())))))
     return items
 
 
-def demo_all():
-    random.seed(11)
-    asof = dt.date.today().isoformat()
-    ex = (dt.date.today() + dt.timedelta(days=28)).isoformat()
-    out = []
-    for sym in SYMBOLS:
-        S = random.uniform(30, 700)
-        step = 10 if S > 300 else 5 if S > 100 else 2.5
-        atm = round(S / step) * step
-        rows = []
-        for i in range(-25, 26):
+def snapshot(items):
+    return {d["s"]: {k: d[k] for k in ("aiv", "flow", "tv", "gex", "flip", "cw", "pw", "skew")} for d in items}
+
+
+# ---------------- data sources ----------------
+def demo_px(rnd, n=260):
+    p = rnd.uniform(30, 700); c, h, l, v = [], [], [], []
+    for _ in range(n):
+        p *= 1 + rnd.gauss(0.0003, 0.015); c.append(p)
+        h.append(p * (1 + abs(rnd.gauss(0, .007)))); l.append(p * (1 - abs(rnd.gauss(0, .007))))
+        v.append(rnd.uniform(1e6, 5e6))
+    return {"c": c, "h": h, "l": l, "v": v}
+
+
+def demo_chains(rnd, S, asof):
+    step = 10 if S > 300 else 5 if S > 100 else 2.5 if S > 20 else 0.5
+    atm, out = round(S / step) * step, []
+    for off in (3, 7, 14, 21, 35):
+        ex, rows = (dt.date.fromisoformat(asof) + dt.timedelta(days=off)).isoformat(), []
+        for i in range(-12, 13):
             k = atm + i * step
             if k <= 0:
                 continue
-            w = math.exp(-i * i / 90)
+            w = math.exp(-i * i / 40)
             for typ in ("call", "put"):
-                rows.append({"type": typ, "strike": k, "oi": random.randint(50, 20000) * w,
-                             "vol": random.randint(0, 4000) * w, "iv": random.uniform(0.2, 0.6),
-                             "mark": max(0.05, random.uniform(0.2, 8) * w)})
-        d = compute_symbol(sym, S, S * random.uniform(0.96, 1.04), asof, ex, rows)
-        if d:
-            out.append(d)
-    return out, asof
+                rows.append({"type": typ, "strike": k, "oi": rnd.randint(50, 20000) * w, "vol": rnd.randint(0, 4000) * w,
+                             "iv": rnd.uniform(0.2, 0.6), "mark": max(0.05, rnd.uniform(0.2, 8) * w)})
+        out.append((ex, rows))
+    return out
 
 
-def fetch_all():
-    import yfinance as yf  # imported here so --demo and tests need no install
+def demo_all(syms):
+    today, hist, base = dt.date.today(), {}, {}
+    rnd = random.Random(11)
+    for s, _ in syms:
+        base[s] = demo_px(random.Random(s))
+    for back in range(14, -1, -1):
+        asof = (today - dt.timedelta(days=back)).isoformat(); items = []
+        for s, g in syms:
+            b = base[s]; px = {k: v[:len(v) - back] for k, v in b.items()}
+            earn = (today + dt.timedelta(days=rnd.randint(3, 30))).isoformat() if g == "stk" and rnd.random() < .25 else None
+            d = compute_symbol(s, g, asof, px, demo_chains(rnd, px["c"][-1], asof), earn)
+            if d: items.append(d)
+        if back: hist[asof] = snapshot(items)
+    return items, asof, hist
+
+
+def fetch_all(syms):
+    import yfinance as yf
     out, asof_max = [], ""
-    for sym in SYMBOLS:
+    for sym, grp in syms:
         try:
             t = yf.Ticker(sym)
-            h = t.history(period="7d")
-            if len(h) < 2:
-                raise ValueError("no price history")
-            S, prev = float(h["Close"].iloc[-1]), float(h["Close"].iloc[-2])
-            asof = h.index[-1].date().isoformat()
-            ex = pick_expiry(list(t.options), dt.date.fromisoformat(asof))
+            h = t.history(period="1y")
+            if len(h) < 30:
+                raise ValueError("short price history")
+            px = {"c": h["Close"].tolist(), "h": h["High"].tolist(), "l": h["Low"].tolist(), "v": h["Volume"].tolist()}
+            asof = h.index[-1].date().isoformat(); ad = dt.date.fromisoformat(asof)
+            ex = [e for e in t.options if 1 <= (dt.date.fromisoformat(e) - ad).days <= MAX_DTE][:MAX_EXP]
             if not ex:
-                raise ValueError("no suitable expiry")
-            ch = t.option_chain(ex)
-            rows = []
-            for df, typ in ((ch.calls, "call"), (ch.puts, "put")):
-                for r in df.itertuples():
-                    bid, ask = num(r.bid), num(r.ask)
-                    rows.append({"type": typ, "strike": float(r.strike), "oi": num(r.openInterest),
-                                 "vol": num(r.volume), "iv": num(r.impliedVolatility),
-                                 "mark": (bid + ask) / 2 if bid > 0 and ask > 0 else num(r.lastPrice)})
-            d = compute_symbol(sym, S, prev, asof, ex, rows)
+                ex = [e for e in t.options if (dt.date.fromisoformat(e) - ad).days >= 14][:1]
+            chains = []
+            for e in ex:
+                ch = t.option_chain(e); rows = []
+                for df, typ in ((ch.calls, "call"), (ch.puts, "put")):
+                    for r in df.itertuples():
+                        bid, ask = num(r.bid), num(r.ask)
+                        rows.append({"type": typ, "strike": float(r.strike), "oi": num(r.openInterest), "vol": num(r.volume),
+                                     "iv": num(r.impliedVolatility), "mark": (bid + ask) / 2 if bid > 0 and ask > 0 else num(r.lastPrice)})
+                chains.append((e, rows)); time.sleep(0.4)
+            earn = None
+            try:
+                ed = t.calendar.get("Earnings Date") or []
+                fut = sorted(x for x in ed if x >= ad)
+                earn = fut[0].isoformat() if fut else None
+            except Exception:
+                pass
+            d = compute_symbol(sym, grp, asof, px, chains, earn)
             if d:
-                out.append(d)
-                asof_max = max(asof_max, asof)
-                print(f"ok   {sym:5s} exp {ex}")
-        except Exception as e:  # keep going: one bad symbol should not stop the run
+                out.append(d); asof_max = max(asof_max, asof); print(f"ok   {sym:5s} {len(chains)} expiries")
+        except Exception as e:
             print(f"skip {sym:5s} {type(e).__name__}: {e}", file=sys.stderr)
         time.sleep(0.6)
     return out, asof_max
 
 
 def main():
-    items, asof = demo_all() if "--demo" in sys.argv else fetch_all()
+    syms = read_symbols()
+    try:
+        hist = json.load(open(HIST))
+    except (FileNotFoundError, ValueError):
+        hist = {}
+    if DEMO:
+        items, asof, hist = demo_all(syms)
+    else:
+        items, asof = fetch_all(syms)
     if not items:
         sys.exit("No symbols loaded; leaving the existing data.json untouched.")
-    payload = {"generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-               "asof": asof, "demo": "--demo" in sys.argv, "symbols": finalize(items)}
-    with open(OUT, "w") as f:
-        json.dump(payload, f, separators=(",", ":"))
-    print(f"wrote {OUT}: {len(items)} of {len(SYMBOLS)} symbols")
+    finalize(items, hist, asof)
+    hist[asof] = snapshot(items)
+    for old in sorted(hist)[:-HIST_DAYS]:
+        del hist[old]
+    json.dump(hist, open(HIST, "w"), separators=(",", ":"))
+    payload = {"generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "asof": asof, "demo": DEMO,
+               "hist_days": len(hist), "symbols": items}
+    json.dump(payload, open(OUT, "w"), separators=(",", ":"))
+    print(f"wrote {OUT}: {len(items)} of {len(syms)} symbols, {len(hist)} history days")
 
 
 if __name__ == "__main__":

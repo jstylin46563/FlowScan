@@ -4,26 +4,27 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FlowScan (self-hosted)</title>
-<meta name="claude:search" content="A self-hosted options flow and gamma exposure (GEX) scanner. Reads a data.json file built after each market close, then lets you sort, filter, watchlist and open a stock for its GEX-by-strike chart.">
+<meta name="claude:search" content="A self-hosted options flow and gamma exposure (GEX) scanner. Reads data.json built after each market close: gamma flip, call and put walls, GEX by strike and expiry, implied moves, skew, price zones, surge labels and day-over-day changes.">
 <style>
 :root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
 --bg:#f6f7f9;--panel:#fff;--line:#e2e5ea;--tx:#161a22;--mut:#6b7280;--up:#0a8f5b;--dn:#d6334a;--ac:#3b5bdb}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1117;--panel:#151b24;--line:#232c3a;--tx:#e6ebf2;--mut:#8a96a8;--up:#2fd08e;--dn:#ff5c74;--ac:#6e8bff}}
 :root[data-theme="dark"]{--bg:#0d1117;--panel:#151b24;--line:#232c3a;--tx:#e6ebf2;--mut:#8a96a8;--up:#2fd08e;--dn:#ff5c74;--ac:#6e8bff}
-html{scroll-padding-top:env(safe-area-inset-top,0px)}
-*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}*{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line)}
 h1{font-size:18px;margin:0;letter-spacing:.3px}h1 span{color:var(--ac)}
 .badge{font-size:11px;color:var(--mut);border:1px solid var(--line);padding:2px 8px;border-radius:99px}
-main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;padding:14px 18px}
+.banner{margin:10px 18px 0;padding:8px 12px;border-radius:8px;border:1px solid var(--dn);color:var(--dn);font-size:13px}
+.sum{display:flex;flex-wrap:wrap;gap:8px;padding:10px 18px 0}.sum span{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:4px 10px;font-size:12px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:14px;padding:14px 18px}
 @media(max-width:900px){main{grid-template-columns:1fr}}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px}
 .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
 input,select,button{background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:7px;padding:6px 9px;font:inherit}
 button{cursor:pointer}button.on{border-color:var(--ac);color:var(--ac)}
 .wrap{overflow-x:auto}
-table{border-collapse:collapse;width:100%;min-width:720px}
+table{border-collapse:collapse;width:100%;min-width:820px}
 th,td{padding:8px 10px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--line)}
 th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
 th{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--mut);cursor:pointer;user-select:none;position:sticky;top:0;background:var(--panel)}
@@ -31,25 +32,30 @@ tbody tr{cursor:pointer}tbody tr:hover,tr.sel{background:color-mix(in srgb,var(-
 .up{color:var(--up)}.dn{color:var(--dn)}.mut{color:var(--mut)}
 .star{background:none;border:0;padding:0 4px;font-size:16px;color:var(--mut)}.star.on{color:#f5b301}
 .score{display:inline-block;min-width:34px;text-align:center;padding:2px 6px;border-radius:6px;font-weight:600;color:#fff}
-#detail{padding:14px}#detail h2{margin:0 0 2px;font-size:20px}
+.eb{font-size:10px;border:1px solid #c28a00;color:#c28a00;border-radius:4px;padding:0 3px;margin-left:4px}
+.sig{font-size:11px;font-weight:600}
+#detail{padding:14px}#detail h2{margin:0 0 2px;font-size:20px}#detail h4{margin:14px 0 4px;font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.5px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
 .grid div{border:1px solid var(--line);border-radius:8px;padding:8px}.grid small{display:block;color:var(--mut);font-size:11px;text-transform:uppercase}
 svg{width:100%;height:auto;display:block}
-.strip{display:flex;gap:8px;overflow-x:auto;padding:10px 18px;position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
-.chip{flex:0 0 auto;min-width:104px;text-align:left;line-height:1.3}.chip b{display:block}.chip small{color:var(--mut)}.chip.sel{border-color:var(--ac)}
+table.em{min-width:0;margin:4px 0}table.em th{position:static;cursor:default}table.em th,table.em td{padding:5px 6px;font-size:12px}table.em th:nth-child(2),table.em td:nth-child(2){text-align:right}
+.rb{padding:2px 8px;font-size:12px}.warn{border:1px solid #c28a00;color:#c28a00;border-radius:8px;padding:6px 10px;font-size:12px;margin-top:8px}
 .heat{margin:14px 18px 0}.hgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:6px;padding:10px}
 .tile{border:1px solid var(--line);border-radius:8px;padding:10px;text-align:left;color:var(--tx);line-height:1.3}.tile b{display:block;font-size:15px}.tile small{opacity:.85}.tile.sel{outline:2px solid var(--ac)}
+.strip{display:flex;gap:8px;overflow-x:auto;padding:10px 18px;position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+.chip{flex:0 0 auto;min-width:104px;text-align:left;line-height:1.3}.chip b{display:block}.chip small{color:var(--mut)}.chip.sel{border-color:var(--ac)}
 .tops{margin:14px 18px 0}.tgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:10px}@media(max-width:600px){.tgrid{grid-template-columns:1fr}}
 .tgrid h3{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.5px}.trow{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;margin-bottom:6px;text-align:left}.trow.sel{border-color:var(--ac)}
-table.em{min-width:0;margin:6px 0 4px}table.em th{position:static;cursor:default}table.em th,table.em td{padding:5px 6px;font-size:12px}table.em th:nth-child(2),table.em td:nth-child(2){text-align:right}
 .note{font-size:12px;color:var(--mut);padding:0 18px 18px}
 </style>
 </head>
 <body>
 <header>
   <h1>Flow<span>Scan</span> <span class="badge" id="mode">Loading…</span></h1>
-  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="mut">Options flow · GEX · IV z-score · levels</span><button id="golive">Reload data</button><span id="lstat" class="mut" role="status"></span></div>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="mut">Options flow · GEX · levels</span><button id="golive">Reload data</button><button id="csvb">Export CSV</button><span id="lstat" class="mut" role="status"></span></div>
 </header>
+<div class="banner" id="stale" hidden></div>
+<div class="sum" id="sum"></div>
 <div class="strip" id="strip" aria-label="Market overview"></div>
 <section class="card heat"><div class="bar"><b>Sector heatmap</b><select id="hm"><option value="chg">Daily change</option><option value="flow">Net flow</option><option value="score">Momentum score</option></select><span class="mut">Click a tile for details</span></div><div class="hgrid" id="hgrid"></div></section>
 <section class="card tops"><div class="bar"><b>Top flow names</b><select id="ts"><option value="stk">Stocks</option><option value="etf">ETFs</option><option value="all">All symbols</option></select><span class="mut">Ranked by net options flow · follows the scanner filters</span></div><div class="tgrid"><div><h3 class="up">Most bullish</h3><div id="bull"></div></div><div><h3 class="dn">Most bearish</h3><div id="bear"></div></div></div></section>
@@ -62,73 +68,115 @@ table.em{min-width:0;margin:6px 0 4px}table.em th{position:static;cursor:default
       <select id="bias"><option value="">All flow</option><option value="bull">Bullish flow</option><option value="bear">Bearish flow</option></select>
       <button id="wl">★ Watchlist</button>
     </div>
-    <div class="wrap"><table>
-      <thead><tr id="head"></tr></thead><tbody id="rows"></tbody>
-    </table></div>
+    <div class="wrap"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
   </section>
   <aside class="card" id="detail"></aside>
 </main>
-<p class="note">Educational tool, not trading advice. Data is built once after the close by fetch_data.py from end-of-day prices and options chains. GEX, levels, flow and IV come from the nearest monthly expiry only: flow is call minus put dollar volume (a proxy, not institutional sweep data); gamma is computed with Black-Scholes from Yahoo implied volatility; support and resistance are the largest put and call gamma strikes; IV z* compares each symbol’s at-the-money IV with the others in the list.</p>
+<p class="note">Educational tool, not trading advice. Built once after the close by fetch_data.py from end-of-day prices and the next ~6 option expirations (Yahoo Finance). Gamma is computed with Black-Scholes from Yahoo implied volatility, with dealers assumed long calls and short puts, a simplification that vendors treat differently. Flow is call minus put dollar volume, a proxy and not institutional sweep data. Call and put walls are the largest call and put gamma strikes above and below price; the gamma flip is where net GEX crosses zero within ±10% of price. IV z* uses each symbol’s own history once 10 days exist, otherwise it compares against the list. Surge labels need unusual option volume (or relative stock volume before history exists) plus a clear call or put bias. Score weights are my own and not validated.</p>
 <script>
 (function(){
-var seed=7;function rnd(){seed=(seed*16807)%2147483647;return (seed-1)/2147483646}
-function rr(a,b){return a+(b-a)*rnd()}
-var etfs="SPY QQQ DIA IWM GLD SLV USO SOXL SOXS".split(" "),secs="XLK XLF XLE XLV XLY XLP XLI XLU".split(" "),base={SPY:600,QQQ:530,DIA:440,IWM:230,GLD:250,SLV:30,USO:75,SOXL:50,SOXS:20,XLK:240,XLF:52,XLE:90,XLV:150,XLY:220,XLP:80,XLI:145,XLU:80};
-function grp(s){return etfs.indexOf(s)>-1?"etf":secs.indexOf(s)>-1?"sec":"stk"}
-var syms=etfs.concat(secs,"AAPL MSFT NVDA AMZN GOOGL META TSLA AMD AVGO NFLX CRM ORCL COST JPM BAC XOM CVX LLY UNH V MA DIS UBER PLTR COIN SHOP SNOW INTC BA".split(" "));
-var data=[],wl={},sel="SPY",sortK="score",dir=-1;
-try{wl=JSON.parse(localStorage.getItem("fs-wl")||"{}")}catch(e){}
-var cols=[["★",null],["Symbol","s"],["Price","p"],["Chg %","chg"],["Score","score"],["Flow $M","flow"],["Net GEX $M","gex"],["IV z*","iv"],["Trend","trend"],["Support","sup"],["Resist.","res"]];
 var $=function(i){return document.getElementById(i)};
-function cls(v){return v>=0?"up":"dn"}function sg(v,d){return (v>=0?"+":"")+v.toFixed(d)}
-function col(sc){return sc>=70?"var(--up)":sc>=45?"#c28a00":"var(--dn)"}
-function strip(){$("strip").innerHTML=data.filter(function(d){return etfs.indexOf(d.s)>-1}).map(function(d){return "<button class='chip "+(d.s===sel?"sel":"")+"' data-s='"+d.s+"'><b>"+d.s+"</b><span class='"+cls(d.chg)+"'>"+sg(d.chg,2)+"%</span> <small>"+d.p.toFixed(2)+"</small><br><small>Score "+d.score+" · GEX "+(d.gex>=0?"+":"−")+"</small></button>"}).join("");
-  [].forEach.call($("strip").children,function(b){b.onclick=function(){sel=b.dataset.s;render()}})}
+var data=[],wl={},sel="SPY",sortK="score",dir=-1,rng=63,etfs=[],secs=[],gm={},hist=0;
+try{wl=JSON.parse(localStorage.getItem("fs-wl")||"{}")}catch(e){}
 var names={XLK:"Technology",XLF:"Financials",XLE:"Energy",XLV:"Health Care",XLY:"Cons. Discretionary",XLP:"Cons. Staples",XLI:"Industrials",XLU:"Utilities"};
+var cols=[["★",null],["Symbol","s"],["Price","p"],["Chg %","chg"],["Score","score"],["Flow $M","flow"],["Net GEX $M","gex"],["IV z*","iv"],["Flip %","fd"],["Put wall","pw"],["Call wall","cw"],["Signal","surge"]];
+function cls(v){return v>=0?"up":"dn"}
+function sg(v,d){return (v>=0?"+":"\u2212")+Math.abs(v).toFixed(d)}
+function fb(v){var a=Math.abs(v);return (v<0?"\u2212":"")+(a>=100?a.toFixed(0):a>=10?a.toFixed(1):a.toFixed(2))}
+function fmM(v){return (v>=0?"+":"\u2212")+Math.abs(v).toLocaleString("en-US",{maximumFractionDigits:1})}
+function col(sc){return sc>=70?"var(--up)":sc>=45?"#c28a00":"var(--dn)"}
+function arrow(v){return v>0?" \u25b2":v<0?" \u25bc":""}
+function grp(s){return gm[s]||"stk"}
+function status(t,c){var e=$("lstat");e.textContent=t;e.className=c||"mut"}
+function val(d,k){var v=d[k];return v==null?-1e12:v}
+function head(){$("head").innerHTML=cols.map(function(c){return "<th data-k='"+(c[1]||"")+"'>"+c[0]+(c[1]===sortK?(dir<0?" \u25be":" \u25b4"):"")+"</th>"}).join("");
+  [].forEach.call($("head").children,function(th){th.onclick=function(){var k=th.dataset.k;if(!k)return;if(k===sortK)dir=-dir;else{sortK=k;dir=k==="s"?1:-1}render()}})}
+function list(){var q=$("q").value.trim().toUpperCase(),m=+$("min").value,b=$("bias").value,g=$("grp").value,w=$("wl").classList.contains("on");
+  return data.filter(function(d){return(!q||d.s.indexOf(q)>-1)&&(!g||grp(d.s)===g)&&d.score>=m&&(!b||(b==="bull"?d.flow>0:d.flow<0))&&(!w||wl[d.s])})
+  .sort(function(a,b){var x=val(a,sortK),y=val(b,sortK);return(x>y?1:x<y?-1:0)*dir})}
+function earnFlag(d){return d.earn&&d.exps&&d.exps.length&&d.earn<=d.exps[d.exps.length-1]}
+function strip(){$("strip").innerHTML=data.filter(function(d){return etfs.indexOf(d.s)>-1}).map(function(d){return "<button class='chip "+(d.s===sel?"sel":"")+"' data-s='"+d.s+"'><b>"+d.s+"</b><span class='"+cls(d.chg)+"'>"+sg(d.chg,2)+"%</span> <small>"+d.p.toFixed(2)+"</small><br><small>Score "+d.score+" \u00b7 GEX "+(d.gex>=0?"+":"\u2212")+"</small></button>"}).join("");
+  [].forEach.call($("strip").children,function(b){b.onclick=function(){sel=b.dataset.s;render()}})}
 function heat(){var m=$("hm").value,rg={chg:4,flow:Math.max.apply(null,data.filter(function(d){return secs.indexOf(d.s)>-1}).map(function(d){return Math.abs(d.flow)}).concat([1])),score:50};
   $("hgrid").innerHTML=data.filter(function(d){return secs.indexOf(d.s)>-1}).map(function(d){var v=m==="score"?d.score-50:d[m],t=Math.max(-1,Math.min(1,v/rg[m])),pc=Math.round(18+62*Math.abs(t)),lab=m==="chg"?sg(d.chg,2)+"%":m==="flow"?sg(d.flow,1)+"M":String(d.score);
-    return "<button class='tile "+(d.s===sel?"sel":"")+"' data-s='"+d.s+"' style='background:color-mix(in srgb,"+(t>=0?"var(--up)":"var(--dn)")+" "+pc+"%,var(--panel))'><b>"+d.s+"</b><small>"+names[d.s]+"</small><br><b>"+lab+"</b></button>"}).join("");
+    return "<button class='tile "+(d.s===sel?"sel":"")+"' data-s='"+d.s+"' style='background:color-mix(in srgb,"+(t>=0?"var(--up)":"var(--dn)")+" "+pc+"%,var(--panel))'><b>"+d.s+"</b><small>"+(names[d.s]||"")+"</small><br><b>"+lab+"</b></button>"}).join("");
   [].forEach.call($("hgrid").children,function(b){b.onclick=function(){sel=b.dataset.s;render()}})}
 function tops(){var s=$("ts").value,pool=list().filter(function(d){return s==="all"||(s==="stk")===(grp(d.s)==="stk")});
   function rows(arr){if(!arr.length)return "<div class='mut'>No names match the current filters.</div>";return arr.map(function(d){return "<button class='trow "+(d.s===sel?"sel":"")+"' data-s='"+d.s+"'><b>"+d.s+"</b><span class='score' style='background:"+col(d.score)+"'>"+d.score+"</span><span class='"+cls(d.flow)+"'>"+sg(d.flow,1)+"M</span></button>"}).join("")}
   $("bull").innerHTML=rows(pool.filter(function(d){return d.flow>0}).sort(function(a,b){return b.flow-a.flow}).slice(0,5));
   $("bear").innerHTML=rows(pool.filter(function(d){return d.flow<0}).sort(function(a,b){return a.flow-b.flow}).slice(0,5));
   [].forEach.call(document.querySelectorAll(".trow"),function(b){b.onclick=function(){sel=b.dataset.s;render()}})}
-function head(){$("head").innerHTML=cols.map(function(c){return "<th data-k='"+(c[1]||"")+"'>"+c[0]+(c[1]===sortK?(dir<0?" ▾":" ▴"):"")+"</th>"}).join("");
-  [].forEach.call($("head").children,function(th){th.onclick=function(){var k=th.dataset.k;if(!k)return;if(k===sortK)dir=-dir;else{sortK=k;dir=k==="s"?1:-1}render()}})}
-function list(){var q=$("q").value.trim().toUpperCase(),m=+$("min").value,b=$("bias").value,g=$("grp").value,w=$("wl").classList.contains("on");
-  return data.filter(function(d){return(!q||d.s.indexOf(q)>-1)&&(!g||grp(d.s)===g)&&d.score>=m&&(!b||(b==="bull"?d.flow>0:d.flow<0))&&(!w||wl[d.s])})
-  .sort(function(a,b){var x=a[sortK],y=b[sortK];return(x>y?1:x<y?-1:0)*dir})}
-function render(){head();strip();heat();tops();$("minv").textContent=$("min").value;
-  $("rows").innerHTML=list().map(function(d){return "<tr data-s='"+d.s+"' class='"+(d.s===sel?"sel":"")+"'><td><button class='star "+(wl[d.s]?"on":"")+"' data-w='"+d.s+"'>"+(wl[d.s]?"★":"☆")+"</button></td><td><b>"+d.s+"</b></td><td>"+(d.live?"<span class='up' title='Live quote'>● </span>":"")+d.p.toFixed(2)+"</td><td class='"+cls(d.chg)+"'>"+sg(d.chg,2)+"%</td><td><span class='score' style='background:"+col(d.score)+"'>"+d.score+"</span></td><td class='"+cls(d.flow)+"'>"+sg(d.flow,1)+"</td><td class='"+cls(d.gex)+"'>"+sg(d.gex,0)+"</td><td class='"+(Math.abs(d.iv)>1.5?"dn":"mut")+"'>"+sg(d.iv,2)+"</td><td class='"+cls(d.trend)+"'>"+(d.trend>.25?"Up":d.trend<-.25?"Down":"Flat")+"</td><td>"+d.sup.toFixed(1)+"</td><td>"+d.res.toFixed(1)+"</td></tr>"}).join("")||"<tr><td colspan='11' class='mut' style='text-align:center;padding:24px'>No symbols match these filters.</td></tr>";
-  [].forEach.call($("rows").querySelectorAll("tr[data-s]"),function(tr){tr.onclick=function(e){var w=e.target.getAttribute("data-w");if(w){wl[w]=!wl[w];try{localStorage.setItem("fs-wl",JSON.stringify(wl))}catch(x){}}else sel=tr.dataset.s;render()}});
-  detail()}
-function fb(v){var a=Math.abs(v);return (v<0?"\u2212":"")+(a>=100?a.toFixed(0):a>=10?a.toFixed(1):a.toFixed(2))}
-function fmM(v){return (v>=0?"+":"\u2212")+Math.abs(v).toLocaleString("en-US",{maximumFractionDigits:1})}
-function detail(){var d=data.filter(function(x){return x.s===sel})[0];if(!d)return;
+function summary(){var n=data.length;if(!n){$("sum").innerHTML="";return}
+  var neg=data.filter(function(d){return d.gex<0}).length,cs=data.filter(function(d){return d.surge==="CALL SURGE"}).length,ps=data.filter(function(d){return d.surge==="PUT SURGE"}).length,spy=data.filter(function(d){return d.s==="SPY"})[0];
+  $("sum").innerHTML="<span>Negative gamma: <b>"+neg+"</b> of "+n+" ("+Math.round(neg/n*100)+"%)</span>"+(spy?"<span>SPY: <b class='"+cls(spy.gex)+"'>"+(spy.gex>=0?"positive":"negative")+" gamma</b>"+(spy.fd!=null?", flip "+sg(spy.fd,1)+"% from price":"")+"</span>":"")+"<span>Call surges <b class='up'>"+cs+"</b> \u00b7 Put surges <b class='dn'>"+ps+"</b></span><span>History: <b>"+hist+"</b> day"+(hist===1?"":"s")+(hist<10?" (z-scores use the list until 10)":"")+"</span>"}
+function chart(d){var px=(d.px||[]).slice(-rng);if(px.length<2)return "";var W=300,H=110,mn=Math.min.apply(null,px),mx=Math.max.apply(null,px),pad=(mx-mn)*.08||1;mn-=pad;mx+=pad;
+  function y(v){return H-(v-mn)/(mx-mn)*H}
+  var pts=px.map(function(v,i){return (i/(px.length-1)*W).toFixed(1)+","+y(v).toFixed(1)}).join(" "),bands="";
+  ["day","wk","q90"].forEach(function(h){["sup","dem"].forEach(function(t){var z=d.zones&&d.zones[h]&&d.zones[h][t];if(z&&z[1]>=mn&&z[0]<=mx){var a=y(Math.min(z[1],mx)),b=y(Math.max(z[0],mn));bands+="<rect x='0' y='"+a.toFixed(1)+"' width='"+W+"' height='"+Math.max(b-a,1).toFixed(1)+"' fill='"+(t==="sup"?"var(--dn)":"var(--up)")+"' opacity='.13'/>"}})});
+  return "<svg viewBox='0 0 "+W+" "+H+"' role='img' aria-label='Price chart for "+d.s+"'>"+bands+"<polyline fill='none' stroke='var(--ac)' stroke-width='1.5' points='"+pts+"'/></svg>"}
+function heatSvg(d){if(!d.heat||!d.heat.length)return "";var n=d.exps.length,lw=36,cw=(300-lw)/n,rh=11,H=rh*d.strikes.length+16,mx=0;
+  d.heat.forEach(function(r){r.forEach(function(v){mx=Math.max(mx,Math.abs(v))})});mx=mx||1;
+  var near=0;d.strikes.forEach(function(s,i){if(Math.abs(s.k-d.p)<Math.abs(d.strikes[near].k-d.p))near=i});
+  var out=d.exps.map(function(e,j){return "<text x='"+(lw+j*cw+cw/2)+"' y='9' font-size='8' text-anchor='middle' fill='var(--mut)'>"+(d.dtes?d.dtes[j]:"")+"d</text>"}).join("");
+  for(var i=d.strikes.length-1,r=0;i>=0;i--,r++){var y=16+r*rh;out+="<text x='"+(lw-3)+"' y='"+(y+8)+"' font-size='8' text-anchor='end' fill='var(--"+(i===near?"tx":"mut")+")'>"+d.strikes[i].k+"</text>";
+    d.heat[i].forEach(function(v,j){var pc=Math.round(Math.abs(v)/mx*85);out+="<rect x='"+(lw+j*cw+1)+"' y='"+y+"' width='"+(cw-2)+"' height='"+(rh-1)+"' rx='2' style='fill:color-mix(in srgb,var(--"+(v>=0?"up":"dn")+") "+pc+"%,var(--panel))'"+(i===near?" stroke='var(--tx)' stroke-width='.6'":"")+"><title>"+d.strikes[i].k+": "+fb(v)+"M</title></rect>"})}
+  return "<svg viewBox='0 0 300 "+H+"' role='img' aria-label='GEX by strike and expiry for "+d.s+"'>"+out+"</svg>"}
+function ivFor(d,t){var b=null;(d.ivs||[]).forEach(function(e){if(!b||Math.abs(e.dte-t)<Math.abs(b.dte-t))b=e});return b}
+function tile(l,v){return "<div><small>"+l+"</small><b>"+v+"</b></div>"}
+function rngStr(z){return z?z[0].toFixed(2)+" \u2013 "+z[1].toFixed(2):"\u2014"}
+function detail(){var d=data.filter(function(x){return x.s===sel})[0];if(!d){$("detail").innerHTML="";return}
   var mx=Math.max.apply(null,d.strikes.map(function(s){return Math.abs(s.g)}))||1,W=300,H=190,bw=W/d.strikes.length,mid=H/2;
   var bars=d.strikes.map(function(s,i){var h=Math.abs(s.g)/mx*(mid-22),y=s.g>=0?mid-h:mid;
     return "<rect x='"+(i*bw+2)+"' y='"+y+"' width='"+(bw-4)+"' height='"+Math.max(h,1)+"' fill='"+(s.g>=0?"var(--up)":"var(--dn)")+"' rx='2'/><text x='"+(i*bw+bw/2)+"' y='"+(H-4)+"' font-size='8' text-anchor='middle' fill='var(--mut)'>"+s.k+"</text><text x='"+(i*bw+bw/2)+"' y='"+(s.g>=0?y-2:y+Math.max(h,1)+8)+"' font-size='7' text-anchor='middle' fill='var(--tx)'>"+fb(s.g)+"</text>"}).join("");
-  var regime=d.gex>=0?"Positive gamma: dealers tend to dampen moves":"Negative gamma: dealers tend to amplify moves";
   var hi=d.strikes.reduce(function(a,s){return s.g>a.g?s:a}),lo=d.strikes.reduce(function(a,s){return s.g<a.g?s:a});
-  var em="";if(d.aiv>0){em="<div class='mut' style='margin-top:4px'>Implied move (1\u03c3, \u00b1)</div><table class='em'><thead><tr><th>Horizon</th><th>Move</th><th>Range</th></tr></thead><tbody>"+[["Daily",1],["Weekly",5],["Monthly",21]].map(function(r){var m=d.p*d.aiv*Math.sqrt(r[1]/252);return "<tr><td>"+r[0]+"</td><td>\u00b1"+m.toFixed(2)+" ("+(m/d.p*100).toFixed(1)+"%)</td><td>"+(d.p-m).toFixed(2)+" \u2013 "+(d.p+m).toFixed(2)+"</td></tr>"}).join("")+"</tbody></table><div class='mut' style='font-size:11px;margin-bottom:12px'>From at-the-money IV of "+(d.aiv*100).toFixed(1)+"% ("+(d.exp||"nearest monthly")+" expiry) over 1, 5 and 21 trading days. About a 68% probability range; short-dated IV can differ from this monthly figure.</div>"}else{em="<div class='mut' style='margin:8px 0 12px'>Implied move unavailable (no usable IV).</div>"}
-  $("detail").innerHTML="<h2>"+d.s+" <span class='"+cls(d.chg)+"' style='font-size:14px'>"+d.p.toFixed(2)+" ("+sg(d.chg,2)+"%)</span></h2><div class='mut'>"+regime+(d.exp?" · live GEX from the "+d.exp+" expiry, prior session":" · simulated GEX")+"</div>"+
-  "<div class='grid'><div><small>Momentum score</small><b>"+d.score+"</b></div><div><small>Net flow</small><b class='"+cls(d.flow)+"'>"+sg(d.flow,1)+"M</b></div><div><small>Support zone</small><b>"+d.sup.toFixed(1)+"</b></div><div><small>Resistance zone</small><b>"+d.res.toFixed(1)+"</b></div><div><small>Net GEX ($M)</small><b class='"+cls(d.gex)+"'>"+fmM(d.gex)+"</b></div><div><small>IV z-score</small><b>"+sg(d.iv,2)+"</b></div><div><small>Top +GEX strike ($M)</small><b class='up'>"+hi.k+" ("+fmM(hi.g)+")</b></div><div><small>Top −GEX strike ($M)</small><b class='dn'>"+lo.k+" ("+fmM(lo.g)+")</b></div></div>"+em+
-  "<div class='mut' style='margin-bottom:4px'>GEX by strike ($M)</div><svg viewBox='0 0 "+W+" "+H+"' role='img' aria-label='GEX by strike for "+d.s+"'><line x1='0' x2='"+W+"' y1='"+mid+"' y2='"+mid+"' stroke='var(--line)'/>"+bars+"</svg>"}
-["q","min","grp","bias"].forEach(function(i){$(i).oninput=render});
-$("hm").oninput=render;$("ts").oninput=render;
-$("wl").onclick=function(){this.classList.toggle("on");render()};
-function status(t,c){var e=$("lstat");e.textContent=t;e.className=c||"mut"}
+  var regime=d.gex>=0?"Positive gamma: dealers tend to dampen moves":"Negative gamma: dealers tend to amplify moves";
+  var fl=d.flip!=null?d.flip.toFixed(2)+" ("+sg(d.fd,1)+"%)"+arrow(d.fdd):"none within \u00b110%";
+  var ex=[["Daily",1],["Weekly",7],["Monthly",30]].map(function(r){var e=ivFor(d,r[1]);if(!e)return null;var days=r[0]==="Daily"?1:r[0]==="Weekly"?5:21,m=d.p*e.iv*Math.sqrt(days/252);
+    return {n:r[0],m:m,e:e,row:"<tr><td>"+r[0]+"</td><td>\u00b1"+m.toFixed(2)+" ("+(m/d.p*100).toFixed(1)+"%)</td><td>"+(d.p-m).toFixed(2)+" \u2013 "+(d.p+m).toFixed(2)+"</td></tr>"}}).filter(Boolean);
+  var em=ex.length?"<h4>Implied move (1\u03c3)</h4><table class='em'><thead><tr><th>Horizon</th><th>Move</th><th>Range</th></tr></thead><tbody>"+ex.map(function(x){return x.row}).join("")+"</tbody></table><div class='mut' style='font-size:11px'>Each row uses the ATM IV of the closest expiry: "+ex.map(function(x){return x.n.toLowerCase()+" "+(x.e.iv*100).toFixed(1)+"% ("+x.e.dte+"d)"}).join(", ")+". 1, 5 and 21 trading days; about a 68% range.</div>":"";
+  var c=d.comp||{},cs=[["trend",c.trend],["flow",c.flow],["move",c.move],["gamma",c.gamma],["IV",c.iv]].map(function(x){return x[0]+" "+sg(x[1]||0,1)}).join(" \u00b7 ");
+  var z=d.zones||{},zt="<table class='em'><thead><tr><th>Zones</th><th>Supply</th><th>Demand</th></tr></thead><tbody>"+[["Daily","day"],["Weekly","wk"],["90 days","q90"]].map(function(r){return "<tr><td>"+r[0]+"</td><td class='dn'>"+rngStr(z[r[1]]&&z[r[1]].sup)+"</td><td class='up'>"+rngStr(z[r[1]]&&z[r[1]].dem)+"</td></tr>"}).join("")+"</tbody></table>";
+  $("detail").innerHTML="<h2>"+d.s+" <span class='"+cls(d.chg)+"' style='font-size:14px'>"+d.p.toFixed(2)+" ("+sg(d.chg,2)+"%)</span></h2><div class='mut'>"+regime+" \u00b7 "+d.exps.length+" expiries to "+d.exps[d.exps.length-1]+"</div>"+
+  (d.surge?"<div class='sig "+(d.surge[0]==="C"?"up":"dn")+"' style='margin-top:4px'>"+d.surge+(d.tvz!=null?" \u00b7 option volume z "+sg(d.tvz,1):" \u00b7 relative volume "+d.rvol.toFixed(1)+"x")+"</div>":"")+
+  (earnFlag(d)?"<div class='warn'>Earnings on "+d.earn+" fall before the last expiry. IV and GEX may be distorted.</div>":"")+
+  "<div class='grid'>"+tile("Momentum score",d.score)+tile("Net flow",sg(d.flow,1)+"M")+
+  tile("Call wall",d.cw.toFixed(1)+arrow(d.cwd))+tile("Put wall",d.pw.toFixed(1)+arrow(d.pwd))+
+  tile("Gamma flip",fl)+tile("Abs. gamma strike",d.ags)+
+  tile("Net GEX ($M)","<span class='"+cls(d.gex)+"'>"+fmM(d.gex)+"</span>")+tile("GEX vs prior day ($M)",d.gexd!=null?"<span class='"+cls(d.gexd)+"'>"+fmM(d.gexd)+"</span>":"\u2014")+
+  tile("Top +GEX strike ($M)","<span class='up'>"+hi.k+" ("+fmM(hi.g)+")</span>")+tile("Top \u2212GEX strike ($M)","<span class='dn'>"+lo.k+" ("+fmM(lo.g)+")</span>")+
+  tile("Call/put gamma",d.tilt!=null?d.tilt.toFixed(2)+"x":"\u2014")+tile("Max pain",d.mp)+
+  tile("Put/call OI",d.pcoi!=null?d.pcoi.toFixed(2):"\u2014")+tile("Put/call volume",d.pcv!=null?d.pcv.toFixed(2):"\u2014")+
+  tile("IV skew (put \u2212 call)",d.skew!=null?sg(d.skew,1)+" pts"+(d.skewz!=null?" (z "+sg(d.skewz,1)+")":""):"\u2014")+tile("IV z* ("+d.ivsrc+")",sg(d.iv,2))+
+  tile("Relative volume",d.rvol.toFixed(1)+"x")+tile("Support \u00b7 resist. (walls)",d.pw+" \u00b7 "+d.cw)+"</div>"+
+  "<div class='mut' style='font-size:11px'>Score: 50 base \u00b7 "+cs+" = <b>"+d.score+"</b></div>"+em+
+  "<h4>Price <span style='float:right'>"+[["1M",21],["3M",63],["1Y",252]].map(function(r){return "<button class='rb "+(rng===r[1]?"on":"")+"' data-r='"+r[1]+"'>"+r[0]+"</button>"}).join(" ")+"</span></h4>"+chart(d)+zt+
+  "<h4>GEX by strike and expiry ($M)</h4>"+heatSvg(d)+
+  "<h4>GEX by strike, all expiries ($M)</h4><svg viewBox='0 0 "+W+" "+H+"' role='img' aria-label='GEX by strike for "+d.s+"'><line x1='0' x2='"+W+"' y1='"+mid+"' y2='"+mid+"' stroke='var(--line)'/>"+bars+"</svg>";
+  [].forEach.call($("detail").querySelectorAll(".rb"),function(b){b.onclick=function(){rng=+b.dataset.r;detail()}})}
+function render(){head();strip();heat();tops();summary();$("minv").textContent=$("min").value;
+  $("rows").innerHTML=list().map(function(d){return "<tr data-s='"+d.s+"' class='"+(d.s===sel?"sel":"")+"'><td><button class='star "+(wl[d.s]?"on":"")+"' data-w='"+d.s+"'>"+(wl[d.s]?"★":"☆")+"</button></td><td><b>"+d.s+"</b>"+(earnFlag(d)?"<span class='eb' title='Earnings "+d.earn+" before last expiry'>E</span>":"")+"</td><td>"+d.p.toFixed(2)+"</td><td class='"+cls(d.chg)+"'>"+sg(d.chg,2)+"%</td><td><span class='score' style='background:"+col(d.score)+"'>"+d.score+"</span></td><td class='"+cls(d.flow)+"'>"+sg(d.flow,1)+"</td><td class='"+cls(d.gex)+"'>"+sg(d.gex,0)+arrow(d.gexd)+"</td><td class='"+(Math.abs(d.iv)>1.5?"dn":"mut")+"'>"+sg(d.iv,2)+"</td><td class='mut'>"+(d.fd!=null?sg(d.fd,1)+"%":"\u2014")+"</td><td>"+d.pw.toFixed(1)+arrow(d.pwd)+"</td><td>"+d.cw.toFixed(1)+arrow(d.cwd)+"</td><td class='sig "+(d.surge?(d.surge[0]==="C"?"up":"dn"):"mut")+"'>"+(d.surge||"\u2014")+"</td></tr>"}).join("")||"<tr><td colspan='12' class='mut' style='text-align:center;padding:24px'>No symbols match these filters.</td></tr>";
+  [].forEach.call($("rows").querySelectorAll("tr[data-s]"),function(tr){tr.onclick=function(e){var w=e.target.getAttribute("data-w");if(w){wl[w]=!wl[w];try{localStorage.setItem("fs-wl",JSON.stringify(wl))}catch(x){}}else sel=tr.dataset.s;render()}});
+  detail()}
+function csv(){var h=["symbol","group","price","chg_pct","score","flow_musd","net_gex_musd","iv_z","iv_atm","flip","flip_dist_pct","put_wall","call_wall","abs_gamma_strike","max_pain","call_put_gamma","put_call_oi","put_call_vol","skew_pts","rvol","surge","earnings"];
+  var r=list().map(function(d){return [d.s,grp(d.s),d.p,d.chg,d.score,d.flow,d.gex,d.iv,d.aiv,d.flip,d.fd,d.pw,d.cw,d.ags,d.mp,d.tilt,d.pcoi,d.pcv,d.skew,d.rvol,d.surge,d.earn].map(function(v){return v==null?"":v}).join(",")});
+  return [h.join(",")].concat(r).join("\n")}
+function exportCsv(){var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv()],{type:"text/csv"}));a.download="flowscan.csv";a.click()}
 async function loadData(){$("golive").disabled=true;status("Loading data.json\u2026");
   try{var r=await fetch("data.json?"+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error("HTTP "+r.status);
-    var j=await r.json();data=j.symbols.map(function(d){d.live=true;return d});
+    var j=await r.json();data=j.symbols;hist=j.hist_days||0;gm={};data.forEach(function(d){gm[d.s]=d.g});
+    etfs=data.filter(function(d){return d.g==="etf"}).map(function(d){return d.s});secs=data.filter(function(d){return d.g==="sec"}).map(function(d){return d.s});
     if(!data.some(function(d){return d.s===sel}))sel=data[0]&&data[0].s;
     $("mode").textContent=(j.demo?"DEMO file \u00b7 ":"")+"Data as of "+j.asof+" (prior-session close)";
+    var age=Math.floor((Date.now()-new Date(j.asof+"T00:00:00Z"))/864e5);$("stale").hidden=!(age>4);
+    if(age>4)$("stale").textContent="This data is "+age+" days old (as of "+j.asof+"). Check the Actions tab in your repository for a failed run.";
     status("Built "+j.generated+" \u00b7 "+data.length+" symbols",j.demo?"dn":"mut");render()}
   catch(e){status("Could not load data.json. Run fetch_data.py first, and open this page through a web server (not by double-clicking the file).","dn")}
   $("golive").disabled=false}
-$("golive").onclick=loadData;loadData();
-render()})();
+["q","min","grp","bias","hm","ts"].forEach(function(i){$(i).oninput=render});
+$("wl").onclick=function(){this.classList.toggle("on");render()};
+$("golive").onclick=loadData;$("csvb").onclick=exportCsv;
+window.FlowScan={csv:csv};
+render();loadData()})();
 </script>
 </body>
 </html>
