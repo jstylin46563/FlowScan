@@ -161,16 +161,18 @@ function csv(){var h=["symbol","group","price","chg_pct","score","flow_musd","ne
   var r=list().map(function(d){return [d.s,grp(d.s),d.p,d.chg,d.score,d.flow,d.gex,d.iv,d.aiv,d.flip,d.fd,d.pw,d.cw,d.ags,d.mp,d.tilt,d.pcoi,d.pcv,d.skew,d.rvol,d.surge,d.earn].map(function(v){return v==null?"":v}).join(",")});
   return [h.join(",")].concat(r).join("\n")}
 function exportCsv(){var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv()],{type:"text/csv"}));a.download="flowscan.csv";a.click()}
-async function loadData(){$("golive").disabled=true;status("Loading data.json\u2026");
-  try{var r=await fetch("data.json?"+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error("HTTP "+r.status);
-    var j=await r.json();data=j.symbols;hist=j.hist_days||0;gm={};data.forEach(function(d){gm[d.s]=d.g});
+async function loadData(){$("golive").disabled=true;status("Loading data.json\u2026");var j;
+  try{var r=await fetch("data.json?"+Date.now(),{cache:"no-store"});if(!r.ok)throw new Error("HTTP "+r.status);j=await r.json()}
+  catch(e){status("Could not load data.json ("+e.message+"). Check that the file is in the repository root, and open this page through a web server (not by double-clicking the file).","dn");$("golive").disabled=false;return}
+  if(!j.symbols||!j.symbols.length||!j.symbols[0].exps){status("data.json is in an older format. In GitHub open Actions, Update FlowScan data, Run workflow, wait for the green check, then reload this page.","dn");$("mode").textContent="Old data file";$("golive").disabled=false;return}
+  try{data=j.symbols;hist=j.hist_days||0;gm={};data.forEach(function(d){gm[d.s]=d.g});
     etfs=data.filter(function(d){return d.g==="etf"}).map(function(d){return d.s});secs=data.filter(function(d){return d.g==="sec"}).map(function(d){return d.s});
     if(!data.some(function(d){return d.s===sel}))sel=data[0]&&data[0].s;
     $("mode").textContent=(j.demo?"DEMO file \u00b7 ":"")+"Data as of "+j.asof+" (prior-session close)";
     var age=Math.floor((Date.now()-new Date(j.asof+"T00:00:00Z"))/864e5);$("stale").hidden=!(age>4);
     if(age>4)$("stale").textContent="This data is "+age+" days old (as of "+j.asof+"). Check the Actions tab in your repository for a failed run.";
     status("Built "+j.generated+" \u00b7 "+data.length+" symbols",j.demo?"dn":"mut");render()}
-  catch(e){status("Could not load data.json. Run fetch_data.py first, and open this page through a web server (not by double-clicking the file).","dn")}
+  catch(e){status("data.json loaded but the page could not draw it: "+e.message,"dn")}
   $("golive").disabled=false}
 ["q","min","grp","bias","hm","ts"].forEach(function(i){$(i).oninput=render});
 $("wl").onclick=function(){this.classList.toggle("on");render()};
