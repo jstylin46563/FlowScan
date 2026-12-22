@@ -13,7 +13,7 @@ import datetime as dt, json, math, os, random, sys, time
 SYMFILE, OUT = "symbols.txt", "data.json"
 DEMO = "--demo" in sys.argv
 HIST = "history.demo.json" if DEMO else "history.json"
-RISK_FREE, MAX_DTE, HIST_DAYS = 0.04, 45, 90
+RISK_FREE, MAX_DTE, HIST_DAYS, DEEP_ITM = 0.04, 45, 90, 10.0  # DEEP_ITM: % in the money beyond which a contract is left out of "robust" flow
 MAX_EXP = int(os.environ.get("FLOWSCAN_MAX_EXP", "6"))
 DEFAULTS = ([(s, "etf") for s in "SPY QQQ DIA IWM GLD SLV USO SOXL SOXS".split()] +
             [(s, "sec") for s in "XLK XLF XLE XLV XLY XLP XLI XLU".split()] +
@@ -111,17 +111,25 @@ def compute_symbol(sym, grp, asof, px, chains, earn=None):
     cl, hi, lo, vol = px["c"], px["h"], px["l"], px["v"]
     S, prev, ad = cl[-1], cl[-2], dt.date.fromisoformat(asof)
     by, cons, heat, ivs, fx = {}, [], {}, [], []
+    flowr, cand, ltds = 0.0, [], []
     flow = tv = coi = poi = cvol = pvol = 0.0
     for ex, rows in chains:
         dte = (dt.date.fromisoformat(ex) - ad).days
         T, hk = max(dte, 1) / 365.0, {}
-        fe = {"net": 0.0, "gross": 0.0, "fb": 0.0, "top": None}
+        fe = {"net": 0.0, "gross": 0.0, "fb": 0.0, "top": None, "netr": 0.0}
         for o in rows:
             k, call = o["strike"], o["type"] == "call"
             iv = o["iv"] if o["iv"] >= 0.02 else 0.0
             g = bs_gamma(S, k, T, iv) * o["oi"] * 100 * S * S * 0.01 / 1e6 if iv else 0.0
             usd, sg = o["vol"] * o["mark"] * 100 / 1e6, (1 if call else -1)
             fe["net"] += sg * usd; fe["gross"] += usd
+            itm = ((S - k) if call else (k - S)) / S * 100  # % in the money (negative = out of the money)
+            if itm <= DEEP_ITM:
+                fe["netr"] += sg * usd; flowr += sg * usd
+            if usd > 0:
+                cand.append((usd, ex, k, call, o, itm))
+            if o.get("ltd") and o["vol"] > 0:
+                ltds.append(o["ltd"])
             if o.get("fb"):
                 fe["fb"] += usd
             if usd > 0 and (fe["top"] is None or usd > fe["top"]["usd"]):
@@ -138,7 +146,7 @@ def compute_symbol(sym, grp, asof, px, chains, earn=None):
         heat[ex] = hk
         if fe["top"]:
             fe["top"]["usd"] = round(fe["top"]["usd"], 3)
-        fx.append({"exp": ex, "dte": dte, "net": round(fe["net"], 3), "gross": round(fe["gross"], 3),
+        fx.append({"exp": ex, "dte": dte, "net": round(fe["net"], 3), "netr": round(fe["netr"], 3), "gross": round(fe["gross"], 3),
                    "fb": round(fe["fb"] / fe["gross"], 3) if fe["gross"] > 0 else 0.0, "top": fe["top"]})
         if rows:
             k0 = min((o["strike"] for o in rows), key=lambda k: abs(k - S))
@@ -169,7 +177,10 @@ def compute_symbol(sym, grp, asof, px, chains, earn=None):
     wh, wl_, wc = weekly(hi, lo, cl)
     return {
         "s": sym, "g": grp, "p": round(S, 2), "chg": round(chg, 3), "trend": round(max(-1.0, min(1.0, chg / 2)), 3),
-        "flow": round(flow, 3), "tv": round(tv, 3), "gex": round(sum(b["g"] for b in by.values()), 2),
+        "flow": round(flow, 3), "tv": round(tv, 3), "flowr": round(flowr, 3), "odate": max(ltds) if ltds else None,
+        "tc": [{"x": x, "k": k, "t": "C" if c else "P", "v": int(o["vol"]), "oi": int(o["oi"]), "b": round(o.get("bid", 0.0), 2),
+                "a": round(o.get("ask", 0.0), 2), "m": round(o["mark"], 2), "fb": bool(o.get("fb")), "usd": round(u, 3), "itm": round(i, 1)}
+               for u, x, k, c, o, i in sorted(cand, key=lambda t: -t[0])[:10]], "gex": round(sum(b["g"] for b in by.values()), 2),
         "flip": round(flip, 2) if flip else None, "fd": round((flip / S - 1) * 100, 2) if flip else None,
         "cw": cw, "pw": pw, "ags": max(ks, key=lambda k: by[k]["c"] + by[k]["p"]),
         "tilt": round(tc / tp, 2) if tp > 0 else None, "mp": mp,
@@ -179,7 +190,7 @@ def compute_symbol(sym, grp, asof, px, chains, earn=None):
         "strikes": [{"k": k, "g": round(by[k]["g"], 3)} for k in sel],
         "heat": [[round(heat[e].get(k, 0.0), 2) for e in exps] for k in sel],
         "zones": {"day": zones(hi, lo, cl, 2, 30), "wk": zones(wh, wl_, wc, 2, 52), "q90": zones(hi, lo, cl, 3, 90)},
-        "px": [round(c, 2) for c in cl[-252:]], "rvol": round(rvol, 2), "earn": earn,
+        "px": [round(c, 2) for c in cl[-252:]], "pxd": (px.get("d") or [])[-252:], "rvol": round(rvol, 2), "earn": earn,
     }
 
 
@@ -235,7 +246,8 @@ def demo_px(rnd, n=260):
         p *= 1 + rnd.gauss(0.0003, 0.015); c.append(p)
         h.append(p * (1 + abs(rnd.gauss(0, .007)))); l.append(p * (1 - abs(rnd.gauss(0, .007))))
         v.append(rnd.uniform(1e6, 5e6))
-    return {"c": c, "h": h, "l": l, "v": v}
+    end = dt.date.today()
+    return {"c": c, "h": h, "l": l, "v": v, "d": [(end - dt.timedelta(days=n - 1 - i)).isoformat() for i in range(n)]}
 
 
 def demo_chains(rnd, S, asof):
@@ -249,8 +261,10 @@ def demo_chains(rnd, S, asof):
                 continue
             w = math.exp(-i * i / 40)
             for typ in ("call", "put"):
+                m = max(0.05, rnd.uniform(0.2, 8) * w); fbk = rnd.random() < .15
                 rows.append({"type": typ, "strike": k, "oi": rnd.randint(50, 20000) * w, "vol": rnd.randint(0, 4000) * w,
-                             "iv": rnd.uniform(0.2, 0.6), "mark": max(0.05, rnd.uniform(0.2, 8) * w), "fb": rnd.random() < .15})
+                             "iv": rnd.uniform(0.2, 0.6), "mark": m, "fb": fbk, "bid": 0.0 if fbk else m * 0.95,
+                             "ask": 0.0 if fbk else m * 1.05, "ltd": asof})
         out.append((ex, rows))
     return out
 
@@ -280,7 +294,8 @@ def fetch_all(syms):
             h = t.history(period="1y").dropna(subset=["Close", "High", "Low"])
             if len(h) < 30:
                 raise ValueError("short price history")
-            px = {"c": h["Close"].tolist(), "h": h["High"].tolist(), "l": h["Low"].tolist(), "v": h["Volume"].fillna(0).tolist()}
+            px = {"c": h["Close"].tolist(), "h": h["High"].tolist(), "l": h["Low"].tolist(), "v": h["Volume"].fillna(0).tolist(),
+                  "d": [t.date().isoformat() for t in h.index]}
             asof = h.index[-1].date().isoformat(); ad = dt.date.fromisoformat(asof)
             ex = [e for e in t.options if 1 <= (dt.date.fromisoformat(e) - ad).days <= MAX_DTE][:MAX_EXP]
             if not ex:
@@ -291,9 +306,13 @@ def fetch_all(syms):
                 for df, typ in ((ch.calls, "call"), (ch.puts, "put")):
                     for r in df.itertuples():
                         bid, ask = num(r.bid), num(r.ask)
+                    try:
+                        ltd = r.lastTradeDate.date().isoformat()
+                    except Exception:
+                        ltd = None
                         rows.append({"type": typ, "strike": float(r.strike), "oi": num(r.openInterest), "vol": num(r.volume),
                                      "iv": num(r.impliedVolatility), "mark": (bid + ask) / 2 if bid > 0 and ask > 0 else num(r.lastPrice),
-                                     "fb": not (bid > 0 and ask > 0)})
+                                     "fb": not (bid > 0 and ask > 0), "bid": bid, "ask": ask, "ltd": ltd})
                 chains.append((e, rows)); time.sleep(0.4)
             earn = None
             try:
