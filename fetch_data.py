@@ -110,16 +110,22 @@ def compute_symbol(sym, grp, asof, px, chains, earn=None):
     """px: dict c,h,l,v daily lists. chains: [(expiry_iso, rows)]; rows: type,strike,oi,vol,iv,mark."""
     cl, hi, lo, vol = px["c"], px["h"], px["l"], px["v"]
     S, prev, ad = cl[-1], cl[-2], dt.date.fromisoformat(asof)
-    by, cons, heat, ivs = {}, [], {}, []
+    by, cons, heat, ivs, fx = {}, [], {}, [], []
     flow = tv = coi = poi = cvol = pvol = 0.0
     for ex, rows in chains:
         dte = (dt.date.fromisoformat(ex) - ad).days
         T, hk = max(dte, 1) / 365.0, {}
+        fe = {"net": 0.0, "gross": 0.0, "fb": 0.0, "top": None}
         for o in rows:
             k, call = o["strike"], o["type"] == "call"
             iv = o["iv"] if o["iv"] >= 0.02 else 0.0
             g = bs_gamma(S, k, T, iv) * o["oi"] * 100 * S * S * 0.01 / 1e6 if iv else 0.0
             usd, sg = o["vol"] * o["mark"] * 100 / 1e6, (1 if call else -1)
+            fe["net"] += sg * usd; fe["gross"] += usd
+            if o.get("fb"):
+                fe["fb"] += usd
+            if usd > 0 and (fe["top"] is None or usd > fe["top"]["usd"]):
+                fe["top"] = {"k": k, "t": "C" if call else "P", "usd": usd, "vol": int(o["vol"])}
             b = by.setdefault(k, {"g": 0.0, "c": 0.0, "p": 0.0, "co": 0.0, "po": 0.0})
             b["g"] += sg * g; hk[k] = hk.get(k, 0.0) + sg * g
             if call:
@@ -130,6 +136,10 @@ def compute_symbol(sym, grp, asof, px, chains, earn=None):
             if iv and o["oi"] > 0:
                 cons.append((k, sg, T, iv, o["oi"]))
         heat[ex] = hk
+        if fe["top"]:
+            fe["top"]["usd"] = round(fe["top"]["usd"], 3)
+        fx.append({"exp": ex, "dte": dte, "net": round(fe["net"], 3), "gross": round(fe["gross"], 3),
+                   "fb": round(fe["fb"] / fe["gross"], 3) if fe["gross"] > 0 else 0.0, "top": fe["top"]})
         if rows:
             k0 = min((o["strike"] for o in rows), key=lambda k: abs(k - S))
             v = [o["iv"] for o in rows if o["strike"] == k0 and o["iv"] >= 0.02]
@@ -165,7 +175,7 @@ def compute_symbol(sym, grp, asof, px, chains, earn=None):
         "tilt": round(tc / tp, 2) if tp > 0 else None, "mp": mp,
         "pcoi": round(poi / coi, 2) if coi > 0 else None, "pcv": round(pvol / cvol, 2) if cvol > 0 else None,
         "skew": round((pi_ - ci_) * 100, 2) if pi_ and ci_ else None,
-        "aiv": m30["iv"], "ivs": ivs, "exps": exps, "dtes": [(dt.date.fromisoformat(e) - ad).days for e in exps],
+        "aiv": m30["iv"], "ivs": ivs, "exps": exps, "dtes": [(dt.date.fromisoformat(e) - ad).days for e in exps], "fx": fx,
         "strikes": [{"k": k, "g": round(by[k]["g"], 3)} for k in sel],
         "heat": [[round(heat[e].get(k, 0.0), 2) for e in exps] for k in sel],
         "zones": {"day": zones(hi, lo, cl, 2, 30), "wk": zones(wh, wl_, wc, 2, 52), "q90": zones(hi, lo, cl, 3, 90)},
@@ -240,7 +250,7 @@ def demo_chains(rnd, S, asof):
             w = math.exp(-i * i / 40)
             for typ in ("call", "put"):
                 rows.append({"type": typ, "strike": k, "oi": rnd.randint(50, 20000) * w, "vol": rnd.randint(0, 4000) * w,
-                             "iv": rnd.uniform(0.2, 0.6), "mark": max(0.05, rnd.uniform(0.2, 8) * w)})
+                             "iv": rnd.uniform(0.2, 0.6), "mark": max(0.05, rnd.uniform(0.2, 8) * w), "fb": rnd.random() < .15})
         out.append((ex, rows))
     return out
 
@@ -282,7 +292,8 @@ def fetch_all(syms):
                     for r in df.itertuples():
                         bid, ask = num(r.bid), num(r.ask)
                         rows.append({"type": typ, "strike": float(r.strike), "oi": num(r.openInterest), "vol": num(r.volume),
-                                     "iv": num(r.impliedVolatility), "mark": (bid + ask) / 2 if bid > 0 and ask > 0 else num(r.lastPrice)})
+                                     "iv": num(r.impliedVolatility), "mark": (bid + ask) / 2 if bid > 0 and ask > 0 else num(r.lastPrice),
+                                     "fb": not (bid > 0 and ask > 0)})
                 chains.append((e, rows)); time.sleep(0.4)
             earn = None
             try:
