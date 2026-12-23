@@ -110,6 +110,23 @@ def compute_symbol(sym, grp, asof, px, chains, earn=None):
     """px: dict c,h,l,v daily lists. chains: [(expiry_iso, rows)]; rows: type,strike,oi,vol,iv,mark."""
     cl, hi, lo, vol = px["c"], px["h"], px["l"], px["v"]
     S, prev, ad = cl[-1], cl[-2], dt.date.fromisoformat(asof)
+    if not chains:
+        chg = (S / prev - 1) * 100
+        vv = vol[-21:-1]
+        rvol = vol[-1] / (sum(vv) / len(vv)) if len(vv) >= 10 and sum(vv) > 0 else 1.0
+        wh, wl, wc = weekly(hi, lo, cl)
+        return {
+            "s": sym, "g": grp, "p": round(S, 2), "chg": round(chg, 3),
+            "trend": round(max(-1.0, min(1.0, chg / 2)), 3), "flow": 0.0, "tv": 0.0,
+            "flowr": 0.0, "odate": None, "tc": [], "gex": 0.0, "flip": None, "fd": None,
+            "cw": None, "pw": None, "ags": round(S, 2), "tilt": None, "mp": round(S, 2),
+            "pcoi": None, "pcv": None, "skew": None, "aiv": 0.0, "ivs": [], "exps": [],
+            "dtes": [], "fx": [], "strikes": [], "heat": [], "zones":
+                {"day": zones(hi, lo, cl, 2, 30), "wk": zones(wh, wl, wc, 2, 52),
+                 "q90": zones(hi, lo, cl, 3, 90)},
+            "px": [round(c, 2) for c in cl[-252:]], "pxd": (px.get("d") or [])[-252:],
+            "rvol": round(rvol, 2), "earn": earn,
+        }
     by, cons, heat, ivs, fx = {}, [], {}, [], []
     flowr, cand, ltds = 0.0, [], []
     flow = tv = coi = poi = cvol = pvol = 0.0
@@ -288,32 +305,51 @@ def demo_all(syms):
 def fetch_all(syms):
     import yfinance as yf
     out, asof_max = [], ""
+    def retry(call, label, attempts=3, delay=2):
+        for attempt in range(1, attempts + 1):
+            try:
+                return call()
+            except Exception as e:
+                if attempt == attempts:
+                    raise
+                print(f"retry {label} ({attempt}/{attempts - 1}): {type(e).__name__}: {e}", file=sys.stderr)
+                time.sleep(delay)
+
     for sym, grp in syms:
         try:
             t = yf.Ticker(sym)
-            h = t.history(period="1y").dropna(subset=["Close", "High", "Low"])
+            h = retry(lambda: t.history(period="1y"), f"{sym} history").dropna(subset=["Close", "High", "Low"])
             if len(h) < 30:
                 raise ValueError("short price history")
             px = {"c": h["Close"].tolist(), "h": h["High"].tolist(), "l": h["Low"].tolist(), "v": h["Volume"].fillna(0).tolist(),
                   "d": [t.date().isoformat() for t in h.index]}
             asof = h.index[-1].date().isoformat(); ad = dt.date.fromisoformat(asof)
-            ex = [e for e in t.options if 1 <= (dt.date.fromisoformat(e) - ad).days <= MAX_DTE][:MAX_EXP]
-            if not ex:
-                ex = [e for e in t.options if (dt.date.fromisoformat(e) - ad).days >= 14][:1]
             chains = []
-            for e in ex:
-                ch = t.option_chain(e); rows = []
-                for df, typ in ((ch.calls, "call"), (ch.puts, "put")):
-                    for r in df.itertuples():
-                        bid, ask = num(r.bid), num(r.ask)
+            try:
+                expirations = retry(lambda: t.options, f"{sym} expirations", attempts=2)
+                ex = [e for e in expirations if 1 <= (dt.date.fromisoformat(e) - ad).days <= MAX_DTE][:MAX_EXP]
+                if not ex:
+                    ex = [e for e in expirations if (dt.date.fromisoformat(e) - ad).days >= 14][:1]
+                for e in ex:
                     try:
-                        ltd = r.lastTradeDate.date().isoformat()
-                    except Exception:
-                        ltd = None
-                        rows.append({"type": typ, "strike": float(r.strike), "oi": num(r.openInterest), "vol": num(r.volume),
-                                     "iv": num(r.impliedVolatility), "mark": (bid + ask) / 2 if bid > 0 and ask > 0 else num(r.lastPrice),
-                                     "fb": not (bid > 0 and ask > 0), "bid": bid, "ask": ask, "ltd": ltd})
-                chains.append((e, rows)); time.sleep(0.4)
+                        ch = retry(lambda: t.option_chain(e), f"{sym} {e} options", attempts=2)
+                        rows = []
+                        for df, typ in ((ch.calls, "call"), (ch.puts, "put")):
+                            for r in df.itertuples():
+                                bid, ask = num(r.bid), num(r.ask)
+                                try:
+                                    ltd = r.lastTradeDate.date().isoformat()
+                                except Exception:
+                                    ltd = None
+                                rows.append({"type": typ, "strike": float(r.strike), "oi": num(r.openInterest), "vol": num(r.volume),
+                                             "iv": num(r.impliedVolatility), "mark": (bid + ask) / 2 if bid > 0 and ask > 0 else num(r.lastPrice),
+                                             "fb": not (bid > 0 and ask > 0), "bid": bid, "ask": ask, "ltd": ltd})
+                        chains.append((e, rows))
+                    except Exception as e2:
+                        print(f"skip {sym:5s} options {e}: {type(e2).__name__}: {e2}", file=sys.stderr)
+                    time.sleep(0.4)
+            except Exception as e2:
+                print(f"skip {sym:5s} options: {type(e2).__name__}: {e2}", file=sys.stderr)
             earn = None
             try:
                 ed = t.calendar.get("Earnings Date") or []

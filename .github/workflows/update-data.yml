@@ -16,7 +16,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install yfinance
+      - run: python -m pip install --upgrade pip
+      - run: pip install "yfinance>=1.9,<2"
       - run: python fetch_data.py
       - name: Commit data.json and history.json if changed
         run: |
